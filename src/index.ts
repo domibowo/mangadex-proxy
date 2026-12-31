@@ -19,16 +19,19 @@ export default {
     const cacheKey = new Request(targetUrl, request);
     const cache = caches.default;
 
-    // cek cache dulu
-    let response = await cache.match(cacheKey);
-    if (response) {
-      return response;
+    // cek cache dulu. Hanya jawaban sukses yang dipakai, supaya error yang
+    // sempat disimpan versi lama tidak terus disajikan sampai kedaluwarsa.
+    const cached = await cache.match(cacheKey);
+    if (cached?.ok) {
+      return cached;
     }
 
     // fetch ke MangaDex asli
-    response = await fetch(targetUrl, {
+    const response = await fetch(targetUrl, {
       headers: { "User-Agent": "mangadex-proxy/1.0" },
     });
+    // Error (404, 429, 500, ...) tidak boleh disimpan, di edge maupun di HP.
+    const isSuccess = response.status === 200;
 
     let newResponse: Response;
     if (isCoverAsset) {
@@ -40,7 +43,7 @@ export default {
         headers: {
           "Content-Type": response.headers.get("Content-Type") ?? "image/jpeg",
           "Access-Control-Allow-Origin": "*",
-          "Cache-Control": "public, max-age=604800, immutable",
+          "Cache-Control": isSuccess ? "public, max-age=604800, immutable" : "no-store",
         },
       });
     } else {
@@ -52,12 +55,14 @@ export default {
           "Content-Type": "application/json",
           "Access-Control-Allow-Origin": "*",
           // cache 5 menit di edge Cloudflare — sesuaikan sesuai kebutuhan
-          "Cache-Control": "public, max-age=300",
+          "Cache-Control": isSuccess ? "public, max-age=300" : "no-store",
         },
       });
     }
 
-    ctx.waitUntil(cache.put(cacheKey, newResponse.clone()));
+    if (isSuccess) {
+      ctx.waitUntil(cache.put(cacheKey, newResponse.clone()));
+    }
     return newResponse;
   },
 };
